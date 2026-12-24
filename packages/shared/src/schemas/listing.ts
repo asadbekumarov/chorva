@@ -201,6 +201,11 @@ const optionalAgeFilterSchema = z.preprocess(
   z.coerce.number().int().nonnegative().max(MAX_LISTING_AGE_MONTHS).optional(),
 );
 
+const optionalSearchSchema = z.preprocess(
+  emptyStringToUndefined,
+  z.string().trim().min(1).max(100).optional(),
+);
+
 /**
  * Query filters for browsing listings.
  *
@@ -213,6 +218,8 @@ const optionalAgeFilterSchema = z.preprocess(
 export const listingFilterSchema = z
   .strictObject({
     q: z.string().trim().min(1).max(100).optional(),
+    /** Alias of `q`; when both are supplied, `search` takes precedence. Blank is ignored. */
+    search: optionalSearchSchema,
     category: listingCategorySchema.optional(),
     status: listingStatusSchema.optional(),
     sex: animalSexSchema.optional(),

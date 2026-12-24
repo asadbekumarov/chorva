@@ -25,7 +25,8 @@
     "db:format": "pnpm --filter @chorvabozor/api prisma:format",
     "db:migrate": "pnpm --filter @chorvabozor/api prisma:migrate",
     "db:deploy": "pnpm --filter @chorvabozor/api prisma:deploy",
-    "db:studio": "pnpm --filter @chorvabozor/api prisma:studio"
+    "db:studio": "pnpm --filter @chorvabozor/api prisma:studio",
+    "test:integration": "pnpm --filter @chorvabozor/api test:integration"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

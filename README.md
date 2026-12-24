@@ -4,10 +4,12 @@ Livestock classifieds as a Telegram Mini App and Bot. This repository is a
 pnpm workspaces monorepo with strict TypeScript, shared Zod contracts and a
 PostgreSQL/Prisma data layer.
 
-> **Phase 1 status:** foundation only. The workspace, database schema, shared
-> listing contracts, API/bot skeleton and health endpoint are in place. Listing
-> endpoints, authentication middleware, bot handlers and product UI are not
-> implemented yet.
+> **Phase 2 status:** backend API and Telegram bot are implemented —
+> Telegram Mini App authentication with signed session tokens, role/ownership
+> guards, listing browse/search/create/status flows with keyset pagination,
+> reports, the moderation queue and decisions, and bot `/start` plus inline
+> moderation notifications. The Mini App UI is intentionally still a minimal
+> placeholder.
 
 ## Stack
 
@@ -29,13 +31,20 @@ chorvabozor/
 │  │  │  ├─ schema.prisma
 │  │  │  └─ migrations/20261225000000_init/migration.sql
 │  │  └─ src/
-│  │     ├─ app.ts                 # Fastify app factory
+│  │     ├─ app.ts                 # Fastify app factory + error handling
 │  │     ├─ index.ts               # Entrypoint: env, Prisma, bot, HTTP, shutdown
-│  │     ├─ bot/bot.ts             # grammY bot factory (no handlers yet)
+│  │     ├─ bot/
+│  │     │  ├─ bot.ts              # grammY bot factory (`/start` Mini App button)
+│  │     │  └─ notifications.ts    # Inline moderation alerts for moderators
 │  │     ├─ config/env.ts          # Zod-validated environment
 │  │     ├─ db/prisma.ts           # PrismaClient factory
-│  │     ├─ lib/logger.ts          # Pino/Fastify structured logging
-│  │     ├─ modules/health/        # GET /api/health
+│  │     ├─ lib/                   # Errors, validation, serializers, tokens, cursors
+│  │     ├─ modules/
+│  │     │  ├─ auth/               # Telegram login + session/role guards
+│  │     │  ├─ health/             # GET /api/health
+│  │     │  ├─ listings/           # Public feed, mine, detail, create, status
+│  │     │  ├─ reports/            # POST /api/listings/:id/reports
+│  │     │  └─ moderation/         # Queue + approve/reject decisions
 │  │     └─ telegram/init-data.ts  # initData HMAC verification helper
 │  └─ web/
 │     ├─ index.html
@@ -49,7 +58,11 @@ chorvabozor/
 │  └─ shared/
 │     └─ src/
 │        ├─ enums.ts               # Runtime enum objects + unions
-│        ├─ schemas/listing.ts     # Listing Zod schemas
+│        ├─ schemas/
+│        │  ├─ auth.ts             # Telegram auth request
+│        │  ├─ listing.ts          # Listing Zod schemas + lifecycle helpers
+│        │  ├─ report.ts           # Report creation schema
+│        │  └─ moderation.ts       # Moderation decision schema
 │        └─ index.ts
 ├─ eslint.config.js
 ├─ tsconfig.base.json
@@ -70,10 +83,12 @@ pnpm install
 
 # Configure the API
 cp apps/api/.env.example apps/api/.env
-# Edit apps/api/.env: set DATABASE_URL and, optionally, TELEGRAM_BOT_TOKEN
+# Edit apps/api/.env: set DATABASE_URL. For Telegram login and bot polling also
+# set TELEGRAM_BOT_TOKEN; for production set SESSION_SECRET, WEB_APP_URL and
+# TELEGRAM_BOT_TOKEN. See the environment table below.
 
-# Generate the Prisma client and apply the initial migration
-pnpm db:generate
+# pnpm install generated the Prisma client via apps/api postinstall.
+# Apply the initial migration
 pnpm db:migrate
 
 # Run API (port 3000) + Mini App dev server (port 5173) together
@@ -93,36 +108,59 @@ curl http://localhost:3000/api/health
 
 ### Environment variables (`apps/api/.env`)
 
-| Variable             | Required              | Default       | Notes                                                              |
-| -------------------- | --------------------- | ------------- | ------------------------------------------------------------------ |
-| `NODE_ENV`           | No                    | `development` | `development`, `test` or `production`                              |
-| `HOST`               | No                    | `0.0.0.0`     | HTTP bind address                                                  |
-| `PORT`               | No                    | `3000`        | HTTP port                                                          |
-| `LOG_LEVEL`          | No                    | `info`        | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`       |
-| `DATABASE_URL`       | Yes                   | —             | `postgresql://` or `postgres://` connection string for Prisma      |
-| `TELEGRAM_BOT_TOKEN` | Prod; optional in dev | —             | BotFather token (`<bot_id>:<secret>`). Polling is skipped if unset |
+| Variable                 | Required              | Default                  | Notes                                                                                          |
+| ------------------------ | --------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `NODE_ENV`               | No                    | `development`            | `development`, `test` or `production`                                                          |
+| `HOST`                   | No                    | `0.0.0.0`                | HTTP bind address                                                                              |
+| `PORT`                   | No                    | `3000`                   | HTTP port                                                                                      |
+| `LOG_LEVEL`              | No                    | `info`                   | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`                                   |
+| `DATABASE_URL`           | Yes                   | —                        | `postgresql://` or `postgres://` connection string for Prisma                                  |
+| `TELEGRAM_BOT_TOKEN`     | Prod; for auth in dev | —                        | BotFather token (`<bot_id>:<secret>`). Verifies initData; polling is skipped if unset          |
+| `SESSION_SECRET`         | Prod                  | dev-only fallback        | HMAC secret for session tokens (min 32 chars). Generate a random value for production          |
+| `SESSION_TTL_SECONDS`    | No                    | `604800` (7 days)        | Session lifetime, `300`–`31536000` seconds                                                     |
+| `WEB_APP_URL`            | Prod                  | `https://localhost:5173` | HTTPS Mini App URL for `/start` and moderation buttons                                         |
+| `ADMIN_TELEGRAM_IDS`     | No                    | empty                    | Comma-separated Telegram user IDs promoted to `ADMIN` on login and notified for moderation     |
+| `MODERATOR_TELEGRAM_IDS` | No                    | empty                    | Comma-separated Telegram user IDs promoted to `MODERATOR` on login and notified for moderation |
 
-Invalid configuration fails fast with every offending variable listed.
-`.env` files are git-ignored; only `.env.example` is tracked.
+Invalid configuration fails fast with every offending variable listed. In
+production `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET` and `WEB_APP_URL` are
+mandatory. Without `TELEGRAM_BOT_TOKEN` in development the HTTP server and
+public endpoints still boot, bot polling is disabled and `POST /api/auth/telegram`
+returns `503`. `.env` files are git-ignored; only `.env.example` is tracked.
 
 ## Root scripts
 
-| Script              | Purpose                                                             |
-| ------------------- | ------------------------------------------------------------------- |
-| `pnpm dev`          | Build shared, then run API + web dev servers in parallel            |
-| `pnpm dev:api`      | Shared build, Prisma generate, then API + bot in watch mode (`tsx`) |
-| `pnpm dev:web`      | Shared build, then Vite dev server                                  |
-| `pnpm build`        | Topological workspace build (shared → api, web)                     |
-| `pnpm typecheck`    | Build shared, then strict `tsc --noEmit` in every package           |
-| `pnpm lint`         | ESLint across the repository, zero warnings allowed                 |
-| `pnpm format`       | Prettier write                                                      |
-| `pnpm format:check` | Prettier check                                                      |
-| `pnpm db:generate`  | `prisma generate`                                                   |
-| `pnpm db:validate`  | Validate `schema.prisma` (needs `DATABASE_URL` in env)              |
-| `pnpm db:format`    | Format `schema.prisma`                                              |
-| `pnpm db:migrate`   | `prisma migrate dev` (development)                                  |
-| `pnpm db:deploy`    | `prisma migrate deploy` (staging/production)                        |
-| `pnpm db:studio`    | Prisma Studio                                                       |
+| Script                  | Purpose                                                               |
+| ----------------------- | --------------------------------------------------------------------- |
+| `pnpm dev`              | Build shared, then run API + web dev servers in parallel              |
+| `pnpm dev:api`          | Shared build, Prisma generate, then API + bot in watch mode (`tsx`)   |
+| `pnpm dev:web`          | Shared build, then Vite dev server                                    |
+| `pnpm build`            | Topological workspace build (shared → api, web)                       |
+| `pnpm typecheck`        | Build shared, then strict `tsc --noEmit` in every package             |
+| `pnpm lint`             | ESLint across the repository, zero warnings allowed                   |
+| `pnpm format`           | Prettier write                                                        |
+| `pnpm format:check`     | Prettier check                                                        |
+| `pnpm db:generate`      | Regenerate Prisma Client (also runs automatically on `pnpm install`)  |
+| `pnpm db:validate`      | Validate `schema.prisma` (needs `DATABASE_URL` in env)                |
+| `pnpm db:format`        | Format `schema.prisma`                                                |
+| `pnpm db:migrate`       | `prisma migrate dev` (development)                                    |
+| `pnpm db:deploy`        | `prisma migrate deploy` (staging/production)                          |
+| `pnpm db:studio`        | Prisma Studio                                                         |
+| `pnpm test:integration` | Phase 2 API integration suite against real PostgreSQL (self-cleaning) |
+
+Prisma Client generation runs on `pnpm install` (via the `apps/api` postinstall
+script) and before API `dev`, `build` and `typecheck` through
+`apps/api/scripts/prisma-generate.mjs`. On Windows, if the dev server is already
+running and holds the query-engine DLL, regeneration is skipped with a warning
+when the existing generated client already matches `schema.prisma`; stop the
+dev server and run `pnpm db:generate` to force regeneration after schema edits.
+
+`pnpm test:integration` runs `apps/api/tests/phase2.integration.ts` via
+`tsx --test` against the PostgreSQL database configured in `apps/api/.env`
+(apply migrations with `pnpm db:deploy` first). It uses no fake Prisma: auth,
+listings, filters/pagination, moderation decisions, reports and lifecycle
+transitions are exercised through `app.inject()` and asserted against database
+rows. Every test row is tagged with a unique run id and removed in teardown.
 
 ## Shared contracts (`@chorvabozor/shared`)
 
@@ -144,18 +182,27 @@ Everything shared between the Mini App, API and bot comes from this package:
     be patched here.
   - `transitionListingSchema` — target `toStatus` plus `rejectionReason`
     (required only when transitioning to `REJECTED`). Strict.
-  - `listingFilterSchema` — `q`, `category`, `status`, `sex`, `region`,
-    `district`, `sellerId`, price range, age range, `sort`
+  - `listingFilterSchema` — `search` (alias `q`), `category`, `status`, `sex`,
+    `region`, `district`, `sellerId`, price range (`minPrice`/`maxPrice`), age
+    range (`minAgeMonths`/`maxAgeMonths`), `sort`
     (`newest` | `price_asc` | `price_desc`), `limit` (1–50, default 20) and
     opaque `cursor` for keyset pagination. Numeric query-string values are
-    coerced; blank optional numeric values (`?minPrice=`) are treated as
-    absent; ranges are cross-validated; unknown query keys are rejected.
+    coerced; blank optional numeric values (`?minPrice=`) and blank `search`
+    are treated as absent; ranges are cross-validated; unknown query keys are
+    rejected.
+  - `telegramAuthSchema` — `{ initData }` body for `POST /api/auth/telegram`.
+  - `createReportSchema` — `{ reason, details? }` body for reporting a listing.
+  - `moderationDecisionSchema` — `{ decision: 'APPROVE' }` or
+    `{ decision: 'REJECT', rejectionReason }` (with `reason` accepted as an
+    alias); `getRejectionReason()` normalizes the rejection reason.
 - Helpers: `canTransitionListingStatus(from, to)` and
   `LISTING_STATUS_TRANSITIONS`.
 - Input/output TypeScript types for every schema
   (`CreateListingInput` / `CreateListingData`, `UpdateListingInput` /
   `UpdateListingData`, `TransitionListingInput` / `TransitionListingData`,
-  `ListingFilterInput` / `ListingFilter`, plus media types).
+  `ListingFilterInput` / `ListingFilter`, `TelegramAuthInput` /
+  `TelegramAuthData`, `CreateReportInput` / `CreateReportData`,
+  `ModerationDecisionInput` / `ModerationDecisionData`, plus media types).
 
 ### Listing lifecycle
 
@@ -167,10 +214,17 @@ Everything shared between the Mini App, API and bot comes from this package:
 | `ARCHIVED`           | `PENDING_MODERATION`             |
 | `REJECTED`           | `PENDING_MODERATION`, `ARCHIVED` |
 
-`transitionListingSchema` only validates the request payload. When listing
-endpoints are implemented, the service layer must load the current status,
-check `canTransitionListingStatus(current, next)` and enforce who may perform
-the transition (seller vs moderator) inside a transaction.
+`transitionListingSchema` validates the request payload;
+`PATCH /api/listings/:id/status` then enforces the lifecycle transition inside
+a transaction with a status-guarded update. Sellers (owners) may perform seller
+transitions (`ARCHIVED`, `SOLD`, resubmission to `PENDING_MODERATION`) on their
+own listings but cannot set `ACTIVE` or `REJECTED`; those outcomes, and any
+other allowed transition, require `MODERATOR` or `ADMIN`. Resubmitting or
+creating a listing in `PENDING_MODERATION` triggers moderator notifications.
+Timestamp bookkeeping: `ACTIVE` sets `publishedAt` and clears
+`rejectionReason`/`archivedAt`, `SOLD` sets `soldAt`, `ARCHIVED` sets
+`archivedAt`, `REJECTED` stores `rejectionReason`, and `PENDING_MODERATION`
+clears rejection/archive/sale/publish timestamps.
 
 ## Database (`apps/api/prisma/schema.prisma`)
 
@@ -208,40 +262,107 @@ Keyset pagination uses `(createdAt, id)` (or the relevant sort key + `id`) so
 pages do not drift or degrade like large `OFFSET` scans. The initial migration
 is checked in at `apps/api/prisma/migrations/20261225000000_init`.
 
-## API skeleton
+## API
 
-- `src/app.ts` exports `buildApp({ env })`, a Fastify factory with no socket
-  side effects (ready for integration tests with `app.inject`).
-- `src/index.ts` loads `.env`, validates env, creates the Prisma client, starts
-  Fastify, starts grammY long polling when a bot token exists, and stops both on
-  `SIGINT`/`SIGTERM`.
-- Structured JSON logs are emitted by Fastify/Pino with ISO timestamps, a
-  `service: "chorvabozor-api"` base and redaction for `authorization`, `cookie`
-  and `x-telegram-init-data` headers.
-- `GET /api/health` returns liveness information without touching PostgreSQL.
-- `src/telegram/init-data.ts` contains a pure
-  `verifyTelegramInitData({ initData, botToken, maxAgeSeconds?, nowSeconds? })`
-  helper implementing Telegram's HMAC-SHA256 WebAppData validation with
-  constant-time comparison, `auth_date` freshness/future-skew checks and user
-  payload parsing. It returns a typed `{ valid: true, data }` /
-  `{ valid: false, reason }` result. **It is deliberately not wired into any
-  route or Fastify hook yet.**
-- `createBot(token)` in `src/bot/bot.ts` builds the grammY `Bot` without
-  starting it; command/Mini App handlers will be attached in the next phase.
+All endpoints return JSON. Expected failures use a stable error shape:
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Invalid body", "details": [] } }
+```
+
+Error codes: `BAD_REQUEST`, `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`,
+`NOT_FOUND`, `CONFLICT`, `INVALID_TRANSITION`, `SERVICE_UNAVAILABLE`,
+`INTERNAL_ERROR`. `buildApp({ env, prisma?, bot?, moderationNotifier? })` has no
+socket side effects so integration tests can use `app.inject()` with injected
+dependencies.
+
+### Authentication and roles
+
+- `POST /api/auth/telegram` — body `{ "initData": "<Telegram.WebApp.initData>" }`.
+  Verifies the HMAC-SHA256 signature and `auth_date` freshness with
+  `verifyTelegramInitData` and `TELEGRAM_BOT_TOKEN`, upserts the `User` by
+  `telegramId`, promotes users listed in `ADMIN_TELEGRAM_IDS` /
+  `MODERATOR_TELEGRAM_IDS`, and returns
+  `{ token, tokenType: "Bearer", expiresAt, user }`. `telegramId` is serialized
+  as a decimal string. Invalid initData returns `401`; missing bot token
+  returns `503`.
+- Session tokens are stateless HS256 tokens signed with `SESSION_SECRET` and
+  expire after `SESSION_TTL_SECONDS`. Every authenticated request sends
+  `Authorization: Bearer <token>`; the auth hook reloads the user from
+  PostgreSQL, so role changes and deleted accounts take effect immediately.
+- Roles: `USER`, `MODERATOR`, `ADMIN`. Missing/invalid tokens return `401`;
+  authenticated users without the required role receive `403`.
+- Health: `GET /api/health` (no database access).
+
+### Listings
+
+| Endpoint                         | Auth   | Behaviour                                                                                                                                                                                                                           |
+| -------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/listings`              | Public | Always returns only `ACTIVE` listings (a `status` query value is ignored). Filters: `category`, `sex`, `region`, `district`, `minPrice`, `maxPrice`, `search` (alias `q`), age range, `sort`, `limit` (1–50, default 20), `cursor`. |
+| `GET /api/listings/:id`          | Public | Returns the listing by id with seller and ordered media; `404` for unknown ids. Discovery by status stays scoped to the feed (`ACTIVE` only), `/mine`, and moderation endpoints.                                                    |
+| `POST /api/listings`             | Bearer | Validates with `createListingSchema` (media included, up to 10 HTTPS items), sets `sellerId` from the session, always starts in `PENDING_MODERATION`, returns `201` and notifies moderators (best effort).                          |
+| `GET /api/listings/mine`         | Bearer | The seller's own listings in any status; same filters/sort/cursor as the feed, always scoped to the caller.                                                                                                                         |
+| `PATCH /api/listings/:id/status` | Bearer | Body `{ toStatus, rejectionReason? }`; enforces ownership, role and `canTransitionListingStatus` inside a transaction; notifies moderators when the listing enters `PENDING_MODERATION`.                                            |
+
+List responses are `{ "items": [...], "nextCursor": string | null }`. Cursors
+are opaque base64url keyset tokens bound to the requested sort (`newest` by
+`createdAt`/`id`, or price with `id` tie-breaker); malformed or misused cursors
+return `400`. Region/district filters and search are case-insensitive; search
+matches title, description, breed, region and district. Listings embed their
+seller's public profile and ordered `media`.
+
+### Reports and moderation
+
+- `POST /api/listings/:id/reports` — Bearer; body `{ reason, details? }`.
+  Returns `201` with the `OPEN` report. A second report by the same user for the
+  same listing returns `409` (unique `(listingId, reporterId)`); unknown listing
+  returns `404`.
+- `GET /api/moderation/listings` — `MODERATOR` or `ADMIN`; lists the moderation
+  queue, defaulting to `status=PENDING_MODERATION` newest-first with cursor
+  pagination. Any other status/filter can be passed via the listing filters.
+- `POST /api/moderation/listings/:id/decision` — `MODERATOR` or `ADMIN`; body
+  `{ "decision": "APPROVE" }` or
+  `{ "decision": "REJECT", "rejectionReason": "..." }` (`reason` is accepted as
+  an alias). Only `PENDING_MODERATION` listings can be decided (`409` otherwise).
+  `APPROVE` sets `ACTIVE` + `publishedAt` and clears rejection; `REJECT` sets
+  `REJECTED` + `rejectionReason` and clears `publishedAt`. Returns the updated
+  listing. `PATCH /api/listings/:id/status` also allows moderators/admins to
+  approve/reject (with `rejectionReason` required by the transition schema).
+
+### Telegram bot
+
+- `createBot({ token, webAppUrl })` (or `createBot(token, webAppUrl?)`) builds
+  the grammY bot without starting polling. `/start` replies with an inline
+  `web_app` button that opens the Mini App URL.
+- When a bot token is configured, `TelegramModerationNotifier` sends an inline
+  moderation alert (listing details + `web_app` button pointing at
+  `${WEB_APP_URL}?moderation=<listingId>`) to every unique Telegram ID from
+  `ADMIN_TELEGRAM_IDS`, `MODERATOR_TELEGRAM_IDS` and users whose database role
+  is `MODERATOR`/`ADMIN`. Delivery failures are logged per recipient and never
+  fail the listing request; when no token is configured notifications are
+  skipped.
+- `src/index.ts` loads `.env`, validates env, creates Prisma and the bot, starts
+  Fastify, starts grammY long polling when a token exists, and stops both on
+  `SIGINT`/`SIGTERM`. Structured logs redact `authorization`, `cookie` and
+  `x-telegram-init-data` headers.
 
 ## Web skeleton
 
 `apps/web` contains only the Vite + React entrypoint, Tailwind entry CSS, a
 configured `QueryClientProvider`, and a guarded Telegram SDK bootstrap. It
-renders a single placeholder heading; no mock screens or product UI were built.
-All required frontend libraries (TanStack Query, React Hook Form,
+renders a single placeholder heading; no product screens or forms were built in
+this phase. All required frontend libraries (TanStack Query, React Hook Form,
 `@hookform/resolvers`, Zod, `@telegram-apps/sdk-react`) are installed and
-type-checked, ready for Phase 2 screens.
+type-checked.
 
-## Next steps (out of Phase 1 scope)
+## Next steps
 
-1. Telegram auth plugin/middleware using `verifyTelegramInitData` + `/api/auth/me`.
-2. Listing CRUD, moderation queue, status transitions, report endpoints and
-   keyset cursor encoding/decoding.
-3. Media upload/storage pipeline and bot handlers (Mini App launch button, notifications).
-4. Mini App screens and forms built on `@chorvabozor/shared` schemas.
+1. Mini App screens and forms built on `@chorvabozor/shared` schemas and the
+   Phase 2 API (login with initData, browse/filter feed, listing detail,
+   create listing, my listings, reporting, moderation queue/decisions).
+2. Seller listing editing endpoint using `updateListingSchema` and a media
+   upload/storage pipeline.
+3. Report review/resolution endpoints and seller-facing moderation decision
+   notifications in the bot.
+4. Additional automated test coverage (including browser/E2E and CI wiring),
+   rate limiting and abuse protection.

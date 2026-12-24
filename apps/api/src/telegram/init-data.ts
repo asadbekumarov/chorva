@@ -3,11 +3,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 /**
- * Telegram Mini App initData verification helper (Phase 1).
+ * Telegram Mini App initData verification helper.
  *
- * This is a pure, dependency-light helper. It is intentionally NOT wired into
- * Fastify hooks or routes yet; authentication middleware will consume it when
- * user-scoped endpoints are introduced.
+ * Pure, dependency-light helper used by `POST /api/auth/telegram`.
  *
  * Algorithm (Telegram Bot API — validating data received via the Mini App):
  *   secret_key        = HMAC_SHA256(key = "WebAppData", data = bot_token)
@@ -24,14 +22,14 @@ const MAX_FUTURE_CLOCK_SKEW_SECONDS = 60;
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 
 const telegramWebAppUserSchema = z.object({
-  id: z.number().int().positive(),
-  first_name: z.string().min(1),
-  last_name: z.string().optional(),
-  username: z.string().optional(),
-  language_code: z.string().optional(),
+  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  first_name: z.string().min(1).max(128),
+  last_name: z.string().max(128).optional(),
+  username: z.string().max(64).optional(),
+  language_code: z.string().max(10).optional(),
   is_premium: z.boolean().optional(),
   allows_write_to_pm: z.boolean().optional(),
-  photo_url: z.string().optional(),
+  photo_url: z.string().max(2_048).optional(),
 });
 
 export type TelegramWebAppUser = z.infer<typeof telegramWebAppUserSchema>;

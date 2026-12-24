@@ -2,14 +2,19 @@ import 'dotenv/config';
 
 import { buildApp } from './app.js';
 import { createBot } from './bot/bot.js';
-import { parseEnv } from './config/env.js';
+import { parseEnv, resolveWebAppUrl } from './config/env.js';
 import { createPrismaClient } from './db/prisma.js';
 
 async function main(): Promise<void> {
   const env = parseEnv();
-  const app = buildApp({ env });
   const prisma = createPrismaClient();
-  const bot = env.TELEGRAM_BOT_TOKEN ? createBot(env.TELEGRAM_BOT_TOKEN) : null;
+  const bot = env.TELEGRAM_BOT_TOKEN
+    ? createBot({
+        token: env.TELEGRAM_BOT_TOKEN,
+        webAppUrl: resolveWebAppUrl(env),
+      })
+    : null;
+  const app = buildApp({ env, prisma, bot });
 
   try {
     await app.listen({ host: env.HOST, port: env.PORT });
