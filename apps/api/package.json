@@ -1,0 +1,33 @@
+{
+  "name": "@chorvabozor/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ChorvaBozor Fastify API and Telegram bot.",
+  "type": "module",
+  "scripts": {
+    "dev": "prisma generate && tsx watch src/index.ts",
+    "build": "prisma generate && tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "prisma generate && tsc --noEmit",
+    "prisma:generate": "prisma generate",
+    "prisma:validate": "prisma validate",
+    "prisma:format": "prisma format",
+    "prisma:migrate": "prisma migrate dev",
+    "prisma:deploy": "prisma migrate deploy",
+    "prisma:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@chorvabozor/shared": "workspace:*",
+    "@prisma/client": "6.19.3",
+    "dotenv": "^16.6.1",
+    "fastify": "^5.12.10",
+    "grammy": "^1.48.0",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "prisma": "6.19.3",
+    "tsx": "^4.23.16"
+  }
+}

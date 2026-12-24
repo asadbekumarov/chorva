@@ -1,0 +1,41 @@
+{
+  "name": "chorvabozor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChorvaBozor — livestock classifieds Telegram Mini App and Bot.",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@10.15.1",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "build:shared": "pnpm --filter @chorvabozor/shared build",
+    "typecheck": "pnpm run build:shared && pnpm -r --if-present typecheck",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "dev": "pnpm run build:shared && pnpm --parallel --filter @chorvabozor/api --filter @chorvabozor/web dev",
+    "dev:api": "pnpm run build:shared && pnpm --filter @chorvabozor/api dev",
+    "dev:web": "pnpm run build:shared && pnpm --filter @chorvabozor/web dev",
+    "db:generate": "pnpm --filter @chorvabozor/api prisma:generate",
+    "db:validate": "pnpm --filter @chorvabozor/api prisma:validate",
+    "db:format": "pnpm --filter @chorvabozor/api prisma:format",
+    "db:migrate": "pnpm --filter @chorvabozor/api prisma:migrate",
+    "db:deploy": "pnpm --filter @chorvabozor/api prisma:deploy",
+    "db:studio": "pnpm --filter @chorvabozor/api prisma:studio"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}

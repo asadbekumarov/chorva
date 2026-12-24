@@ -1,0 +1,157 @@
+// ChorvaBozor database schema.
+// PostgreSQL + Prisma ORM. Enum values mirror packages/shared/src/enums.ts.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  MODERATOR
+  ADMIN
+}
+
+enum ListingStatus {
+  PENDING_MODERATION
+  ACTIVE
+  SOLD
+  ARCHIVED
+  REJECTED
+}
+
+enum ListingCategory {
+  CATTLE
+  SHEEP_AND_GOATS
+  PIGS
+  POULTRY
+  HORSES
+  OTHER
+}
+
+enum AnimalSex {
+  MALE
+  FEMALE
+  MIXED
+  UNKNOWN
+}
+
+enum ListingMediaType {
+  IMAGE
+  VIDEO
+}
+
+enum ReportReason {
+  FRAUD
+  SPAM
+  PROHIBITED_CONTENT
+  ANIMAL_WELFARE
+  MISLEADING
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  telegramId   BigInt   @unique @map("telegram_id")
+  username     String?  @db.VarChar(64)
+  firstName    String   @map("first_name") @db.VarChar(128)
+  lastName     String?  @map("last_name") @db.VarChar(128)
+  languageCode String?  @map("language_code") @db.VarChar(10)
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  listings Listing[]
+  reports  Report[]  @relation("ReportReporter")
+
+  @@map("users")
+}
+
+model Listing {
+  id              String          @id @default(uuid()) @db.Uuid
+  sellerId        String          @map("seller_id") @db.Uuid
+  category        ListingCategory
+  title           String          @db.VarChar(120)
+  description     String          @db.Text
+  breed           String?         @db.VarChar(100)
+  sex             AnimalSex?
+  ageMonths       Int?            @map("age_months") @db.SmallInt
+  headCount       Int             @default(1) @map("head_count")
+  weightKg        Decimal?        @map("weight_kg") @db.Decimal(8, 2)
+  price           Decimal         @db.Decimal(14, 2)
+  negotiable      Boolean         @default(false)
+  region          String          @db.VarChar(80)
+  district        String?         @db.VarChar(80)
+  status          ListingStatus   @default(PENDING_MODERATION)
+  rejectionReason String?         @map("rejection_reason") @db.VarChar(500)
+  publishedAt     DateTime?       @map("published_at")
+  soldAt          DateTime?       @map("sold_at")
+  archivedAt      DateTime?       @map("archived_at")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  seller  User           @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  media   ListingMedia[]
+  reports Report[]
+
+  // Default public feed: status filter + newest-first keyset pagination.
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)])
+  // Category browsing: filter by status + category, ordered by newest.
+  @@index([status, category, createdAt(sort: Desc), id(sort: Desc)])
+  // Regional browsing: filter by status + region, ordered by newest.
+  @@index([status, region, createdAt(sort: Desc), id(sort: Desc)])
+  // Price range filtering and price keyset sorting inside a category/region combination.
+  @@index([status, category, region, price, id])
+  // Seller dashboard: a seller's listings filtered by status, newest first.
+  @@index([sellerId, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@map("listings")
+}
+
+model ListingMedia {
+  id        String           @id @default(uuid()) @db.Uuid
+  listingId String           @map("listing_id") @db.Uuid
+  type      ListingMediaType @default(IMAGE)
+  url       String           @db.VarChar(2048)
+  sortOrder Int              @default(0) @map("sort_order")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  // Also serves lookups by listingId alone (leftmost prefix).
+  @@unique([listingId, sortOrder])
+  @@map("listing_media")
+}
+
+model Report {
+  id         String       @id @default(uuid()) @db.Uuid
+  listingId  String       @map("listing_id") @db.Uuid
+  reporterId String       @map("reporter_id") @db.Uuid
+  reason     ReportReason
+  details    String?      @db.VarChar(1000)
+  status     ReportStatus @default(OPEN)
+  resolvedAt DateTime?    @map("resolved_at")
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  listing  Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  reporter User    @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+
+  // One report per user per listing.
+  @@unique([listingId, reporterId])
+  @@index([listingId, status])
+  // Moderation queue: open reports, newest first with keyset pagination.
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)])
+  // Reports submitted by a user.
+  @@index([reporterId, createdAt(sort: Desc)])
+  @@map("reports")
+}
