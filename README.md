@@ -4,12 +4,15 @@ Livestock classifieds as a Telegram Mini App and Bot. This repository is a
 pnpm workspaces monorepo with strict TypeScript, shared Zod contracts and a
 PostgreSQL/Prisma data layer.
 
-> **Phase 2 status:** backend API and Telegram bot are implemented —
-> Telegram Mini App authentication with signed session tokens, role/ownership
-> guards, listing browse/search/create/status flows with keyset pagination,
-> reports, the moderation queue and decisions, and bot `/start` plus inline
-> moderation notifications. The Mini App UI is intentionally still a minimal
-> placeholder.
+> **Phase 3 status:** the backend API, Telegram bot and the Telegram Mini App
+> UI are implemented. The API covers Telegram login with signed session tokens,
+> role/ownership guards, listing browse/search/create/status flows with keyset
+> pagination, reports, the moderation queue and decisions, plus bot `/start` and
+> inline moderation notifications. The Mini App (`apps/web`) is a mobile-first
+> React UI connected to the real API: public feed with search and filters,
+> listing detail with gallery/contact/reporting, create listing form, seller
+> dashboard, staff moderation queue, Telegram theme/safe-area support and a
+> guest browsing fallback for plain browsers.
 
 ## Stack
 
@@ -47,12 +50,16 @@ chorvabozor/
 │  │     │  └─ moderation/         # Queue + approve/reject decisions
 │  │     └─ telegram/init-data.ts  # initData HMAC verification helper
 │  └─ web/
+│     ├─ .env.example              # VITE_API_URL, VITE_API_PROXY_TARGET
 │     ├─ index.html
-│     ├─ vite.config.ts
+│     ├─ vite.config.ts            # React + Tailwind plugins, /api dev proxy
 │     └─ src/
-│        ├─ app/                   # App shell and QueryClient
-│        ├─ lib/telegram.ts        # SDK bootstrap (safe no-op outside Telegram)
-│        ├─ styles/index.css       # Tailwind entry
+│        ├─ app/                   # Auth, router, toast and QueryClient providers
+│        ├─ components/            # Shared mobile UI, modals, skeletons, icons
+│        ├─ features/              # Feed filters, listings, reports, moderation
+│        ├─ lib/                   # Typed API client, form schemas, labels, Telegram
+│        ├─ pages/                 # Feed, detail, create, mine, moderation, 404
+│        ├─ styles/index.css       # Tailwind v4 theme + Telegram CSS variables
 │        └─ main.tsx
 ├─ packages/
 │  └─ shared/
@@ -86,6 +93,9 @@ cp apps/api/.env.example apps/api/.env
 # Edit apps/api/.env: set DATABASE_URL. For Telegram login and bot polling also
 # set TELEGRAM_BOT_TOKEN; for production set SESSION_SECRET, WEB_APP_URL and
 # TELEGRAM_BOT_TOKEN. See the environment table below.
+
+# Optional: configure the Mini App API origin / dev proxy target
+cp apps/web/.env.example apps/web/.env
 
 # pnpm install generated the Prisma client via apps/api postinstall.
 # Apply the initial migration
@@ -127,6 +137,13 @@ production `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET` and `WEB_APP_URL` are
 mandatory. Without `TELEGRAM_BOT_TOKEN` in development the HTTP server and
 public endpoints still boot, bot polling is disabled and `POST /api/auth/telegram`
 returns `503`. `.env` files are git-ignored; only `.env.example` is tracked.
+
+### Environment variables (`apps/web/.env`)
+
+| Variable                | Required | Default                 | Notes                                                                                                                                            |
+| ----------------------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VITE_API_URL`          | No       | empty (same origin)     | API origin without `/api` (for example `https://api.chorvabozor.uz`). Empty uses `/api/*` on the same origin, which the Vite dev server proxies. |
+| `VITE_API_PROXY_TARGET` | No       | `http://localhost:3000` | Target of the Vite dev proxy for `/api`. Dev server only.                                                                                        |
 
 ## Root scripts
 
@@ -346,23 +363,57 @@ seller's public profile and ordered `media`.
   `SIGINT`/`SIGTERM`. Structured logs redact `authorization`, `cookie` and
   `x-telegram-init-data` headers.
 
-## Web skeleton
+## Mini App UI (`apps/web`)
 
-`apps/web` contains only the Vite + React entrypoint, Tailwind entry CSS, a
-configured `QueryClientProvider`, and a guarded Telegram SDK bootstrap. It
-renders a single placeholder heading; no product screens or forms were built in
-this phase. All required frontend libraries (TanStack Query, React Hook Form,
-`@hookform/resolvers`, Zod, `@telegram-apps/sdk-react`) are installed and
-type-checked.
+Mobile-first Telegram Mini App built with React 19, Tailwind CSS 4, TanStack
+Query, React Hook Form + Zod (using the shared contracts) and
+`@telegram-apps/sdk-react`. The client talks only to the real API — there are no
+mock-data fallbacks.
+
+Screens and flows:
+
+- **Feed (`/`)** — public `ACTIVE` listings in a responsive card grid with a
+  debounced search field, category chips, a filter bottom sheet (`category`,
+  `sex`, `region`, `minPrice`, `maxPrice`, `sort`), active-filter chips, cursor
+  pagination via auto-load sentinel and a "Yana yuklash" button.
+- **Listing detail (`/listings/:id`)** — media gallery with thumbnails, price,
+  livestock facts, description, seller card with a Telegram contact link, and a
+  report modal for signed-in users (guests get a sign-in prompt first). Wires
+  the native Telegram back button.
+- **Create listing (`/create`)** — React Hook Form form validated with
+  `createListingSchema` (Uzbek validation messages), optional media URL rows,
+  submits as `PENDING_MODERATION` and redirects to the seller dashboard.
+- **My listings (`/mine`)** — seller listings across all statuses with status
+  tabs, rejection reasons and lifecycle actions (`SOLD`, `ARCHIVED`,
+  resubmission to moderation) with confirmation dialogs.
+- **Moderation (`/moderation`)** — visible only to `MODERATOR`/`ADMIN` sessions;
+  status tabs, pending queue, direct approval and a rejection-reason modal.
+  Bot notification deep links (`?moderation=<listingId>`) open the queue with
+  the listing highlighted.
+
+Authentication and theming:
+
+- When launched inside Telegram, `initData` is verified automatically through
+  `POST /api/auth/telegram`; the session token and user role live in React
+  context (the token is never persisted to storage).
+- In a plain browser the welcome screen explains the Telegram login and offers
+  retry plus **"Mehmon sifatida ko'rish"** guest mode. Guests can browse the
+  feed and listing details, while protected actions show a sign-in prompt.
+- Telegram theme parameters are bound to CSS variables (with `light-dark()`
+  fallbacks outside Telegram), safe areas are respected and haptic feedback is
+  used for key actions. A lightweight History API router handles deep links,
+  browser back/forward and URL-synced feed filters.
+
+Development: run `pnpm dev` (API on `:3000`, Vite on `:5173`) or `pnpm dev:web`
+separately. The Vite dev server proxies `/api` to `VITE_API_PROXY_TARGET`
+(default `http://localhost:3000`). For a deployed API set `VITE_API_URL` at
+build time.
 
 ## Next steps
 
-1. Mini App screens and forms built on `@chorvabozor/shared` schemas and the
-   Phase 2 API (login with initData, browse/filter feed, listing detail,
-   create listing, my listings, reporting, moderation queue/decisions).
-2. Seller listing editing endpoint using `updateListingSchema` and a media
+1. Seller listing editing endpoint using `updateListingSchema` and a media
    upload/storage pipeline.
-3. Report review/resolution endpoints and seller-facing moderation decision
+2. Report review/resolution endpoints and seller-facing moderation decision
    notifications in the bot.
-4. Additional automated test coverage (including browser/E2E and CI wiring),
+3. Additional automated test coverage (including browser/E2E and CI wiring),
    rate limiting and abuse protection.
